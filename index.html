@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Next Fire Dungeon</title>
+<style>
+  body {
+    background: #111;
+    color: #eee;
+    font-family: monospace;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100vh;
+    margin: 0;
+    text-align: center;
+  }
+  #countdown { font-size: 3rem; margin: 1rem 0; }
+  #nexttime { font-size: 1.2rem; color: #ccc; margin-bottom: 0.5rem; }
+  #log { font-size: 0.9rem; color: #888; max-height: 200px; overflow-y: auto; width: 80%; }
+  #log div { margin: 2px 0; }
+  #status { color: #4f4; }
+</style>
+</head>
+<body>
+
+<h1>Next Fire Dungeon</h1>
+<div id="countdown">--:--</div>
+<div id="nexttime">Next: --:--:--</div>
+<div id="status">waiting...</div>
+<div id="log"></div>
+
+<audio id="beep" src="data:audio/wav;base64,UklGRl9vT19XQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=" preload="auto"></audio>
+
+<script>
+// ---- CONFIG ----
+// Anchor = first known ping time (Sunday <t:1783230000:t>), interval = 35 min.
+// Schedule repeats forever since 1 week (604800s) / 2100s = exactly 288, no drift.
+const ANCHOR = 1783230000; // unix seconds
+const INTERVAL = 35 * 60;  // seconds (2100)
+
+// Replace with a real URL if you want the ping to hit a webhook/server.
+// Leave null to just beep + log locally.
+const WEBHOOK_URL = null; // e.g. "https://your-server.com/ping"
+
+const countdownEl = document.getElementById('countdown');
+const nextTimeEl = document.getElementById('nexttime');
+const statusEl = document.getElementById('status');
+const logEl = document.getElementById('log');
+const beep = document.getElementById('beep');
+
+function nextPingTime() {
+  const now = Math.floor(Date.now() / 1000);
+  const elapsed = now - ANCHOR;
+  const stepsPassed = Math.floor(elapsed / INTERVAL) + 1;
+  return ANCHOR + stepsPassed * INTERVAL;
+}
+
+function logLine(text) {
+  const div = document.createElement('div');
+  div.textContent = `[${new Date().toLocaleTimeString()}] ${text}`;
+  logEl.prepend(div);
+}
+
+async function firePing() {
+  beep.play().catch(() => {});
+  logLine('PING sent');
+  statusEl.textContent = 'ping sent!';
+
+  if (WEBHOOK_URL) {
+    try {
+      await fetch(WEBHOOK_URL, { method: 'POST' });
+      logLine('webhook delivered');
+    } catch (e) {
+      logLine('webhook failed: ' + e.message);
+    }
+  }
+
+  setTimeout(() => { statusEl.textContent = 'waiting...'; }, 3000);
+  scheduleNext();
+}
+
+function scheduleNext() {
+  const target = nextPingTime();
+  const msUntil = target * 1000 - Date.now();
+  setTimeout(firePing, msUntil);
+}
+
+function tickDisplay() {
+  const target = nextPingTime();
+  const remaining = Math.max(0, target * 1000 - Date.now());
+  const totalSec = Math.floor(remaining / 1000);
+  const m = String(Math.floor(totalSec / 60)).padStart(2, '0');
+  const s = String(totalSec % 60).padStart(2, '0');
+  countdownEl.textContent = `${m}:${s}`;
+  nextTimeEl.textContent = `Next: ${new Date(target * 1000).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
+}
+
+setInterval(tickDisplay, 1000);
+tickDisplay();
+scheduleNext();
+</script>
+
+</body>
+</html>

@@ -21,9 +21,27 @@
   #log { font-size: 0.9rem; color: #888; max-height: 200px; overflow-y: auto; width: 80%; }
   #log div { margin: 2px 0; }
   #status { color: #4f4; }
+  #notifyBtn {
+    position: fixed;
+    top: 12px;
+    left: 12px;
+    background: #222;
+    color: #eee;
+    border: 1px solid #444;
+    padding: 8px 14px;
+    font-family: monospace;
+    font-size: 0.9rem;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  #notifyBtn:hover { background: #333; }
+  #notifyBtn.on { border-color: #4f4; color: #4f4; }
+  #notifyBtn.denied { border-color: #f44; color: #f44; cursor: not-allowed; }
 </style>
 </head>
 <body>
+
+<button id="notifyBtn">🔔 Enable Notifications</button>
 
 <h1>Next Fire Dungeon</h1>
 <div id="countdown">--:--</div>
@@ -49,6 +67,39 @@ const nextTimeEl = document.getElementById('nexttime');
 const statusEl = document.getElementById('status');
 const logEl = document.getElementById('log');
 const beep = document.getElementById('beep');
+const notifyBtn = document.getElementById('notifyBtn');
+
+function updateNotifyBtn() {
+  if (!('Notification' in window)) {
+    notifyBtn.textContent = '🔕 Not supported';
+    notifyBtn.classList.add('denied');
+    notifyBtn.disabled = true;
+    return;
+  }
+  if (Notification.permission === 'granted') {
+    notifyBtn.textContent = '🔔 Notifications On';
+    notifyBtn.classList.add('on');
+    notifyBtn.classList.remove('denied');
+  } else if (Notification.permission === 'denied') {
+    notifyBtn.textContent = '🔕 Blocked (check browser settings)';
+    notifyBtn.classList.add('denied');
+    notifyBtn.classList.remove('on');
+  } else {
+    notifyBtn.textContent = '🔔 Enable Notifications';
+    notifyBtn.classList.remove('on', 'denied');
+  }
+}
+
+notifyBtn.addEventListener('click', async () => {
+  if (!('Notification' in window) || Notification.permission === 'denied') return;
+  const result = await Notification.requestPermission();
+  updateNotifyBtn();
+  if (result === 'granted') {
+    new Notification('Notifications enabled', { body: 'You\'ll get alerted for each Fire Dungeon ping.' });
+  }
+});
+
+updateNotifyBtn();
 
 function nextPingTime() {
   const now = Math.floor(Date.now() / 1000);
@@ -68,6 +119,13 @@ async function firePing() {
   logLine('PING sent');
   statusEl.textContent = 'ping sent!';
 
+  if ('Notification' in window && Notification.permission === 'granted') {
+    new Notification('🔥 Fire Dungeon is up!', {
+      body: `Fired at ${new Date().toLocaleTimeString()}`,
+      requireInteraction: true
+    });
+  }
+
   if (WEBHOOK_URL) {
     try {
       await fetch(WEBHOOK_URL, { method: 'POST' });
@@ -81,9 +139,24 @@ async function firePing() {
   scheduleNext();
 }
 
+function firePrePing() {
+  logLine('1-min warning');
+  if ('Notification' in window && Notification.permission === 'granted') {
+    new Notification('⏳ Fire Dungeon in 1 minute!', {
+      body: `Get ready — fires at ${new Date().toLocaleTimeString()}`,
+      requireInteraction: true
+    });
+  }
+}
+
 function scheduleNext() {
   const target = nextPingTime();
   const msUntil = target * 1000 - Date.now();
+  const preMsUntil = msUntil - 60 * 1000;
+
+  if (preMsUntil > 0) {
+    setTimeout(firePrePing, preMsUntil);
+  }
   setTimeout(firePing, msUntil);
 }
 

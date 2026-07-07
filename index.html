@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -12,15 +13,32 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    height: 100vh;
+    min-height: 100vh;
     margin: 0;
     text-align: center;
+    padding: 2rem 1rem;
+    gap: 3rem;
   }
-  #countdown { font-size: 3rem; margin: 1rem 0; }
-  #nexttime { font-size: 1.2rem; color: #ccc; margin-bottom: 0.5rem; }
-  #log { font-size: 0.9rem; color: #888; max-height: 200px; overflow-y: auto; width: 80%; }
-  #log div { margin: 2px 0; }
-  #status { color: #4f4; }
+  .timer-block { max-width: 500px; }
+  .timer-block h1 { margin-bottom: 0.3rem; }
+  .countdown { font-size: 3rem; margin: 0.5rem 0; }
+  .nexttime { font-size: 1.1rem; color: #ccc; margin-bottom: 0.5rem; }
+  .status { color: #4f4; min-height: 1.2em; }
+  .log { font-size: 0.85rem; color: #888; max-height: 160px; overflow-y: auto; width: 100%; margin-top: 0.5rem; }
+  .log div { margin: 2px 0; }
+  .gates-toggle {
+    background: #222;
+    color: #eee;
+    border: 1px solid #444;
+    padding: 6px 12px;
+    font-family: monospace;
+    font-size: 0.85rem;
+    border-radius: 6px;
+    cursor: pointer;
+    margin-bottom: 0.5rem;
+  }
+  .gates-toggle:hover { background: #333; }
+  .gates-toggle.on { border-color: #4f4; color: #4f4; }
   #notifyBtn {
     position: fixed;
     top: 12px;
@@ -43,32 +61,38 @@
 
 <button id="notifyBtn">🔔 Enable Notifications</button>
 
-<h1>Next Fire Dungeon</h1>
-<div id="countdown">--:--</div>
-<div id="nexttime">Next: --:--:--</div>
-<div id="status">waiting...</div>
-<div id="log"></div>
+<div class="timer-block">
+  <h1>🔥 Next Fire Dungeon</h1>
+  <div id="countdown-fire" class="countdown">--:--</div>
+  <div id="nexttime-fire" class="nexttime">Next: --:--:--</div>
+  <div id="status-fire" class="status">waiting...</div>
+  <div id="log-fire" class="log"></div>
+</div>
+
+<div class="timer-block">
+  <h1>🚪 Next Gates</h1>
+  <button id="gatesToggle" class="gates-toggle">Enable Gates Timer</button>
+  <div id="countdown-gates" class="countdown">--:--</div>
+  <div id="nexttime-gates" class="nexttime">Next: --:--:--</div>
+  <div id="status-gates" class="status">waiting...</div>
+  <div id="log-gates" class="log"></div>
+</div>
 
 <audio id="beep" src="data:audio/wav;base64,UklGRl9vT19XQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=" preload="auto"></audio>
 
 <script>
 // ---- CONFIG ----
-// Anchor = first known ping time (Sunday <t:1783230000:t>), interval = 35 min.
-// Schedule repeats forever since 1 week (604800s) / 2100s = exactly 288, no drift.
-const ANCHOR = 1783230000; // unix seconds
-const INTERVAL = 35 * 60;  // seconds (2100)
+// Fire Dungeon: fires on every 15-min clock mark (:00, :15, :30, :45), local time.
+// Gates: fires on every 10-min clock mark (:00, :10, :20, :30, :40, :50), local time. Optional/toggleable.
 
-// Replace with a real URL if you want the ping to hit a webhook/server.
-// Leave null to just beep + log locally.
-const WEBHOOK_URL = null; // e.g. "https://your-server.com/ping"
+// Replace with a real URL if you want pings to hit a webhook/server. Leave null to just beep + notify + log.
+const WEBHOOK_URL = null;
 
-const countdownEl = document.getElementById('countdown');
-const nextTimeEl = document.getElementById('nexttime');
-const statusEl = document.getElementById('status');
-const logEl = document.getElementById('log');
 const beep = document.getElementById('beep');
 const notifyBtn = document.getElementById('notifyBtn');
+const gatesToggle = document.getElementById('gatesToggle');
 
+// ---- Notification permission (shared) ----
 function updateNotifyBtn() {
   if (!('Notification' in window)) {
     notifyBtn.textContent = '🔕 Not supported';
@@ -95,100 +119,133 @@ notifyBtn.addEventListener('click', async () => {
   const result = await Notification.requestPermission();
   updateNotifyBtn();
   if (result === 'granted') {
-    new Notification('Notifications enabled', { body: 'You\'ll get alerted for each Fire Dungeon ping.' });
+    new Notification('Notifications enabled', { body: 'You\'ll get alerted for enabled timers.' });
   }
 });
 
 updateNotifyBtn();
 
-function nextPingTime() {
-  const now = Math.floor(Date.now() / 1000);
-  const elapsed = now - ANCHOR;
-  const stepsPassed = Math.floor(elapsed / INTERVAL) + 1;
-  return ANCHOR + stepsPassed * INTERVAL;
+// ---- Next clock-aligned mark helper ----
+// Returns epoch ms of the next local-time mark that's a multiple of intervalMinutes.
+function nextMark(intervalMinutes) {
+  const now = new Date();
+  const flooredMinute = Math.floor(now.getMinutes() / intervalMinutes) * intervalMinutes;
+  let target = new Date(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours(), flooredMinute, 0, 0);
+  if (target.getTime() <= now.getTime()) {
+    target = new Date(target.getTime() + intervalMinutes * 60 * 1000);
+  }
+  return target.getTime();
 }
 
-function logLine(text) {
-  const div = document.createElement('div');
-  div.textContent = `[${new Date().toLocaleTimeString()}] ${text}`;
-  logEl.prepend(div);
-}
+// ---- Generic timer factory ----
+function createTimer({ key, intervalMinutes, label, enabledByDefault }) {
+  const countdownEl = document.getElementById(`countdown-${key}`);
+  const nextTimeEl = document.getElementById(`nexttime-${key}`);
+  const statusEl = document.getElementById(`status-${key}`);
+  const logEl = document.getElementById(`log-${key}`);
 
-async function firePing() {
-  beep.play().catch(() => {});
-  logLine('PING sent');
-  statusEl.textContent = 'ping sent!';
+  let enabled = enabledByDefault;
+  let lastFiredTarget = null;
+  let lastWarnedTarget = null;
 
-  if ('Notification' in window && Notification.permission === 'granted') {
-    new Notification('🔥 Fire Dungeon is up!', {
-      body: `Fired at ${new Date().toLocaleTimeString()}`,
-      requireInteraction: true
-    });
+  function logLine(text) {
+    const div = document.createElement('div');
+    div.textContent = `[${new Date().toLocaleTimeString()}] ${text}`;
+    logEl.prepend(div);
   }
 
-  if (WEBHOOK_URL) {
-    try {
-      await fetch(WEBHOOK_URL, { method: 'POST' });
-      logLine('webhook delivered');
-    } catch (e) {
-      logLine('webhook failed: ' + e.message);
+  async function firePing() {
+    beep.play().catch(() => {});
+    logLine('PING sent');
+    statusEl.textContent = 'ping sent!';
+
+    if (enabled && 'Notification' in window && Notification.permission === 'granted') {
+      new Notification(`${label} is up!`, {
+        body: `Fired at ${new Date().toLocaleTimeString()}`,
+        requireInteraction: true
+      });
+    }
+
+    if (WEBHOOK_URL) {
+      try {
+        await fetch(WEBHOOK_URL, { method: 'POST' });
+        logLine('webhook delivered');
+      } catch (e) {
+        logLine('webhook failed: ' + e.message);
+      }
+    }
+
+    setTimeout(() => { statusEl.textContent = 'waiting...'; }, 3000);
+  }
+
+  function firePrePing() {
+    logLine('1-min warning');
+    if (enabled && 'Notification' in window && Notification.permission === 'granted') {
+      new Notification(`${label} in 1 minute!`, {
+        body: `Get ready — fires at ${new Date().toLocaleTimeString()}`,
+        requireInteraction: true
+      });
     }
   }
 
-  setTimeout(() => { statusEl.textContent = 'waiting...'; }, 3000);
-}
+  function checkAndFire(target) {
+    const now = Date.now();
 
-function firePrePing() {
-  logLine('1-min warning');
-  if ('Notification' in window && Notification.permission === 'granted') {
-    new Notification('⏳ Fire Dungeon in 1 minute!', {
-      body: `Get ready — fires at ${new Date().toLocaleTimeString()}`,
-      requireInteraction: true
-    });
-  }
-}
+    if (target - 60000 <= now && lastWarnedTarget !== target && now < target) {
+      lastWarnedTarget = target;
+      firePrePing();
+    }
 
-let lastFiredTarget = null;
-let lastWarnedTarget = null;
-
-function checkAndFire() {
-  const target = nextPingTime();
-  const now = Date.now();
-
-  // Fire the 1-min warning once per target, as soon as we're within window
-  // (catches up even if the tab was throttled and we're checking late).
-  if (target - 60 <= now / 1000 && lastWarnedTarget !== target && now < target * 1000) {
-    lastWarnedTarget = target;
-    firePrePing();
+    if (now >= target - 500 && lastFiredTarget !== target) {
+      lastFiredTarget = target;
+      firePing();
+    }
   }
 
-  // Fire the actual ping once per target, the moment we notice we've reached/passed it.
-  if (now >= target * 1000 - 500 && lastFiredTarget !== target) {
-    lastFiredTarget = target;
-    firePing();
+  function tick() {
+    const target = nextMark(intervalMinutes);
+    const remaining = Math.max(0, target - Date.now());
+    const totalSec = Math.floor(remaining / 1000);
+    const m = String(Math.floor(totalSec / 60)).padStart(2, '0');
+    const s = String(totalSec % 60).padStart(2, '0');
+    countdownEl.textContent = `${m}:${s}`;
+    nextTimeEl.textContent = `Next: ${new Date(target).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
+    checkAndFire(target);
   }
+
+  return {
+    tick,
+    setEnabled(v) { enabled = v; }
+  };
 }
 
-function tickDisplay() {
-  const target = nextPingTime();
-  const remaining = Math.max(0, target * 1000 - Date.now());
-  const totalSec = Math.floor(remaining / 1000);
-  const m = String(Math.floor(totalSec / 60)).padStart(2, '0');
-  const s = String(totalSec % 60).padStart(2, '0');
-  countdownEl.textContent = `${m}:${s}`;
-  nextTimeEl.textContent = `Next: ${new Date(target * 1000).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
-  checkAndFire();
+const fireTimer = createTimer({ key: 'fire', intervalMinutes: 15, label: '🔥 Fire Dungeon', enabledByDefault: true });
+const gatesTimer = createTimer({ key: 'gates', intervalMinutes: 10, label: '🚪 Gates', enabledByDefault: false });
+
+// Gates toggle UI
+let gatesEnabled = false;
+function updateGatesToggle() {
+  gatesToggle.textContent = gatesEnabled ? '✅ Gates Timer On' : 'Enable Gates Timer';
+  gatesToggle.classList.toggle('on', gatesEnabled);
+}
+gatesToggle.addEventListener('click', () => {
+  gatesEnabled = !gatesEnabled;
+  gatesTimer.setEnabled(gatesEnabled);
+  updateGatesToggle();
+});
+updateGatesToggle();
+
+function tickAll() {
+  fireTimer.tick();
+  gatesTimer.tick();
 }
 
-// Re-check immediately when the tab regains focus/visibility, so a ping that
-// was missed while backgrounded/throttled fires as soon as possible instead
-// of waiting on the next slow background tick.
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) tickDisplay();
+  if (!document.hidden) tickAll();
 });
 
-setInterval(tickDisplay, 1000);
-tickDisplay();
+setInterval(tickAll, 1000);
+tickAll();
 </script>
 
 </body>

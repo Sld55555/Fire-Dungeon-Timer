@@ -136,7 +136,6 @@ async function firePing() {
   }
 
   setTimeout(() => { statusEl.textContent = 'waiting...'; }, 3000);
-  scheduleNext();
 }
 
 function firePrePing() {
@@ -149,15 +148,25 @@ function firePrePing() {
   }
 }
 
-function scheduleNext() {
-  const target = nextPingTime();
-  const msUntil = target * 1000 - Date.now();
-  const preMsUntil = msUntil - 60 * 1000;
+let lastFiredTarget = null;
+let lastWarnedTarget = null;
 
-  if (preMsUntil > 0) {
-    setTimeout(firePrePing, preMsUntil);
+function checkAndFire() {
+  const target = nextPingTime();
+  const now = Date.now();
+
+  // Fire the 1-min warning once per target, as soon as we're within window
+  // (catches up even if the tab was throttled and we're checking late).
+  if (target - 60 <= now / 1000 && lastWarnedTarget !== target && now < target * 1000) {
+    lastWarnedTarget = target;
+    firePrePing();
   }
-  setTimeout(firePing, msUntil);
+
+  // Fire the actual ping once per target, the moment we notice we've reached/passed it.
+  if (now >= target * 1000 - 500 && lastFiredTarget !== target) {
+    lastFiredTarget = target;
+    firePing();
+  }
 }
 
 function tickDisplay() {
@@ -168,11 +177,18 @@ function tickDisplay() {
   const s = String(totalSec % 60).padStart(2, '0');
   countdownEl.textContent = `${m}:${s}`;
   nextTimeEl.textContent = `Next: ${new Date(target * 1000).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
+  checkAndFire();
 }
+
+// Re-check immediately when the tab regains focus/visibility, so a ping that
+// was missed while backgrounded/throttled fires as soon as possible instead
+// of waiting on the next slow background tick.
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) tickDisplay();
+});
 
 setInterval(tickDisplay, 1000);
 tickDisplay();
-scheduleNext();
 </script>
 
 </body>
